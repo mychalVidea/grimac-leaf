@@ -112,8 +112,46 @@ jobs:
           ./custom-repo/custom/patches/apply-patches.sh custom-repo/custom
           rm -rf custom-repo
 
+      - name: Configure Gradle Maven Central Mirror (Anti-429 for CI)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/00-maven-mirror.gradle
+          def MIRROR_URL = "https://maven-central.storage-download.googleapis.com/maven2"
+          def PORTAL_URL = "https://plugins.gradle.org/m2"
+          def rewriteCentral = { RepositoryHandler repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def urlStr = repo.url?.toString() ?: ""
+                      if (urlStr.contains("repo.maven.apache.org/maven2") || urlStr.contains("repo1.maven.org/maven2")) {
+                          repo.setUrl(MIRROR_URL)
+                      }
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              rewriteCentral(settings.pluginManagement.repositories)
+              rewriteCentral(settings.dependencyResolutionManagement.repositories)
+              settings.pluginManagement.repositories.maven { url = PORTAL_URL }
+          }
+          gradle.allprojects { project ->
+              rewriteCentral(project.buildscript.repositories)
+              rewriteCentral(project.repositories)
+          }
+          EOF
+
       - name: Build GrimAC Bukkit with ShadowJar
-        run: ./gradlew :bukkit:assemble -x test -x spotlessCheck --no-daemon
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build attempt ${attempt}/3..."
+            if ./gradlew :bukkit:assemble -x test -x spotlessCheck --no-daemon --max-workers=2; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "::warning::Gradle build failed (attempt ${attempt}/3), retrying in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Prepare Clean Build Artifact (grimac-leaf.jar)
         id: prepare_jar
